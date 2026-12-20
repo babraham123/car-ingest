@@ -4,7 +4,7 @@ Imports car telemetry files into [VictoriaMetrics](https://victoriametrics.com/)
 original timestamps:
 
 - Car Scanner Pro recordings (`.brc`), format in [docs/brc-format.md](docs/brc-format.md)
-- WiCAN Pro logger batches (`.jsonl`, `.jsonl.gz`), format in
+- WiCAN Pro logger batches and live ELM327 adapter sessions (`.jsonl`, `.jsonl.gz`), format in
   [docs/wican-jsonl.md](docs/wican-jsonl.md)
 
 One run scans an upload directory, imports every file it hasn't seen, and exits; schedule it with
@@ -47,7 +47,7 @@ flag, so it never shows in a process list.
 | `--timezone` | `CAR_INGEST_TIMEZONE`,<br>then `TZ` | `UTC` | The phone's zone: `.brc` start times are local, and trips are named in it |
 | `--retention-days` | `CAR_INGEST_RETENTION_DAYS` | `31` | VictoriaMetrics' `-retentionPeriod` in days |
 | `--default-car` | `CAR_INGEST_DEFAULT_CAR` | `car` | `car` label for `.brc` files and batches not named by the sync app |
-| `--car-sources` | `CAR_INGEST_CAR_SOURCES` | empty | `SOURCE=CAR,…`: each WiCAN dongle id's car label |
+| `--car-sources` | `CAR_INGEST_CAR_SOURCES` | empty | `SOURCE=CAR,…`: each dongle or adapter id's car label |
 
 ## Install
 

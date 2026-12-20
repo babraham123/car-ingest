@@ -67,8 +67,13 @@ WICAN_UNITS = {
 # ts_quality values whose ts is imported; "unknown" rows have no ts and are dropped
 IMPORTED_QUALITIES = ("journal", "device", "anchor")
 TRIP_GAP_MS = 10 * 60 * 1000
-# <source>-<cursor>-<sha256 prefix>.jsonl[.gz], as the sync app names its batches
-BATCH_NAME = re.compile(r"(?P<source>.+)-(?P<epoch>[0-9]+)_(?P<offset>[0-9]+)-[0-9a-f]+")
+# Rows that describe the adapter rather than the car: elm327.adapter's value is an object
+SKIPPED_PARAMS = ("elm327.adapter",)
+# <source>-<cursor>-<sha256 prefix>.jsonl[.gz], as the sync app names its batches. A logger
+# cursor is <epoch>_<offset>; a live adapter's is session_<start ms>_<page>.
+BATCH_NAME = re.compile(
+  r"(?P<source>.+)-(?:session_)?(?P<epoch>[0-9]+)_(?P<offset>[0-9]+)-[0-9a-f]+"
+)
 
 
 def parse_jsonl(data):
@@ -96,6 +101,8 @@ def parse_jsonl(data):
     if set(row) == {"_file"} or "_cursor" in row:
       continue
     param, value, ts, quality = (row.get(k) for k in ("param", "value", "ts", "ts_quality"))
+    if param in SKIPPED_PARAMS:
+      continue
     if not isinstance(param, str) or "." not in param:
       raise FormatError(f"line {number}: no <source>.<name> param")
     if isinstance(value, bool) or not isinstance(value, (int, float)):

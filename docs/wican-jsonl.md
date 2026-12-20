@@ -3,6 +3,10 @@
 A WiCAN Pro OBD dongle polls the car itself and logs to its SD card. A phone app (the WiCAN Pro
 BLE-sync app, a separate GPL-3.0 Android repo) pulls the log over BLE and uploads it in batches.
 
+The same app also polls a generic ELM327 adapter over BLE (a vLinker MC+, say) while the car is
+driven, with the same profiles, and uploads those rows in the same batch format. Such an adapter
+stores nothing, so its batches come from live sessions rather than a logger export.
+
 ## Upload format (decided by the app)
 
 - One file per batch, gzipped, named `<source>-<cursor>-<sha256 prefix>.jsonl.gz`.
@@ -10,6 +14,10 @@ BLE-sync app, a separate GPL-3.0 Android repo) pulls the log over BLE and upload
 - `<source>` is the dongle's id, `wican:<BLE MAC>`, with every character outside
   `[A-Za-z0-9._-]` replaced by `_`: `wican_AA_BB_CC_DD_EE_01-1784000060_0-0123456789abcdef.jsonl.gz`.
   The cursor is `<epoch>_<offset>` and neither it nor the hash contains a `-`.
+- A live adapter's `<source>` is `elm327:<BLE MAC>`, sanitised the same way, and its cursor
+  `session:<start ms>:<page>` becomes `session_<start ms>_<page>`:
+  `elm327_AA_BB_CC_DD_EE_03-session_1784000060000_1-0123456789abcdef.jsonl.gz`. Its first line
+  is `{"_file":"elm327/<start ms>"}`.
 - A batch is a sealed slice of
   `GET /api/logger/export?format=jsonl&stream=params&since=<cursor>&limit=N`, cut at the logger's
   `_file` boundaries. Batches are disjoint: each row is in exactly one batch, and a re-sent batch
@@ -30,11 +38,15 @@ BLE-sync app, a separate GPL-3.0 Android repo) pulls the log over BLE and upload
 
   - possibly a trailing `{"_cursor":"<epoch>:<offset>","more":<bool>}` meta line.
 - Param names are WiCAN's, unchanged. The app is device-agnostic and never renames them.
+- A live adapter's rows are phone-stamped, so their `ts_quality` is `device`. Besides the
+  `autopid.*` rows it writes `elm327.voltage` (the adapter's battery reading) every round and
+  `elm327.adapter`, whose value is an object such as `{"version":"ELM327 v2.2"}`, once per
+  connection.
 
 ## Import
 
 - `_file` and `_cursor` lines are skipped; any other line that isn't a row fails the file.
-  `ts_raw` is ignored.
+  `ts_raw` is ignored. `elm327.adapter` rows describe the adapter, not the car, and are skipped.
 - `unknown` rows are dropped and counted in the log; a label for them would split every series.
   Any other `ts_quality`, a non-integer `ts` with an imported quality, or a batch with no
   importable rows fails the file.
@@ -69,7 +81,7 @@ Scanner's file stems, so a trip selector lists both sources the same way.
 The state directory's `trips` file holds each car's last imported row time and trip (TSV: car,
 ms, trip), written only after a successful import, so the next batch from that car continues its
 trip if it starts within 10 min. Each dongle's batches are imported in cursor order, the offset
-compared as a number.
+(or a session's page) compared as a number.
 
 ## `car` label
 
@@ -77,8 +89,8 @@ Every series carries a `car` label, so two cars never share a series or a trip. 
 source, so it comes from the batch's file name: `--car-sources` maps `<source>` to a car name. An
 unmapped source is labelled with the source itself and logged, so a new dongle shows up as its own
 car. `.brc` files and batch names without the `<source>-<cursor>-<hash>` shape get
-`--default-car`. The id is the dongle's, not the car's: moving a dongle to another car means
-editing the map.
+`--default-car`. The id is the dongle's or adapter's, not the car's: moving one to another car
+means editing the map.
 
 ## Known dongle-side caveats
 

@@ -80,7 +80,7 @@ def parse_args(argv, env):
     "--car-sources",
     "CAR_INGEST_CAR_SOURCES",
     "",
-    "comma-separated SOURCE=CAR pairs naming each WiCAN dongle's car",
+    "comma-separated SOURCE=CAR pairs naming each dongle or adapter's car",
   )
   p.add_argument("file", nargs="?", type=Path, help="print FILE's import lines instead of running")
   args = p.parse_args(argv)

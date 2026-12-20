@@ -3,10 +3,10 @@
 # mapped (unknown ones to unknown_<n>), the trip label is the file stem, the car label the
 # default car, and any unexpected structure fails the file. On WiCAN batches
 # (docs/wican-jsonl.md), plain or gzipped: marker and meta lines skipped,
-# journal/device/anchor rows imported at ts, unknown rows dropped, the dashboard's params
-# mapped onto the Car Scanner series, trips split by gaps of more than 10 min and continued
-# across a car's batches, and the car label from the dongle id in the file name through
-# the car sources. Each file is imported once; malformed files move to failed/; files past
+# journal/device/anchor rows imported at ts, unknown rows dropped, a live adapter's
+# metadata row skipped, the dashboard's params mapped onto the Car Scanner series, trips
+# split by gaps of more than 10 min and continued across a car's batches, and the car
+# label from the dongle id in the file name through the car sources. Each file is imported once; malformed files move to failed/; files past
 # retention are too_old and never posted; a failed post records nothing, so the next run
 # retries. The command line runs from the zipapp build.py makes.
 # Usage:
@@ -42,6 +42,8 @@ RETENTION_DAYS = 14
 # Dongle ids as the sync app writes them into batch names; only the first is a car source
 EV6 = "wican_AA_BB_CC_DD_EE_01"
 OTHER = "wican_AA_BB_CC_DD_EE_02"
+# A live ELM327 adapter, which the sync app polls during a drive
+VLINKER = "elm327_AA_BB_CC_DD_EE_03"
 # A day after the start: inside retention, and the upload long settled
 DAY_LATER = START + 86400
 TRIP = ["def:7:[BMS] Battery Power:46", "sample:1.5:7:-12.25", "sample:120.25:7:4.5"]
@@ -91,13 +93,13 @@ def brc(*records):
   return out
 
 
-def row(seconds, param, value, quality="device"):
+def row(seconds, param, value, quality="device", source="autopid"):
   """A logger row SECONDS after the start."""
   ms = (START + seconds) * 1000
   return json.dumps(
     {
       "ts": None if quality == "unknown" else ms,
-      "param": f"autopid.{param}",
+      "param": f"{source}.{param}",
       "value": value,
       "ts_quality": quality,
       "ts_raw": ms,
@@ -108,6 +110,11 @@ def row(seconds, param, value, quality="device"):
 def name(dongle, cursor, offset=0):
   """A batch file name as the sync app writes it."""
   return f"{dongle}-{cursor}_{offset}-0123456789abcdef.jsonl.gz"
+
+
+def session_name(adapter, page):
+  """A live adapter's batch name: its cursor is session:<start ms>:<page>, sanitised."""
+  return name(adapter, f"session_{START * 1000}", page)
 
 
 class FailingPost(OSError):
@@ -473,6 +480,33 @@ car_ingest_last_success_timestamp_seconds {DAY_LATER + 900}
     self.assertEqual(
       self.trips_and_values(),
       ["2026-05-24 20-10-53 80.0", "2026-05-24 20-10-53 79.0", "2026-05-24 20-10-53 78.0"],
+    )
+
+  def test_imports_a_live_adapters_session_batches(self):
+    # The adapter row's value is an object; pages compare as numbers (by name, 10 sorts first)
+    self.cfg.car_sources[VLINKER] = "ev6"
+    self.batch(
+      session_name(VLINKER, 1),
+      [
+        f'{{"_file":"elm327/{START * 1000}"}}',
+        row(0, "SOC", 80),
+        row(0, "voltage", 12.6, source="elm327"),
+        row(0, "adapter", {"version": "ELM327 v2.2"}, source="elm327"),
+      ],
+    )
+    self.batch(session_name(VLINKER, 9), [row(480, "SOC", 79)])
+    self.batch(session_name(VLINKER, 10), [row(960, "SOC", 78)])
+    _, err = self.ingest(DAY_LATER)
+    self.assertEqual(err, "")
+    pattern = r'^([a-z_0-9]+)\{[^}]*trip="([^"]*)",car="([^"]*)"\} ([0-9.-]+) [0-9]+$'
+    self.assertEqual(
+      [re.sub(pattern, r"\1 \3 \2 \4", line) for line in self.posted_lines()],
+      [
+        "car_bms_state_of_charge_bms ev6 2026-05-24 20-10-53 80.0",
+        "car_voltage ev6 2026-05-24 20-10-53 12.6",
+        "car_bms_state_of_charge_bms ev6 2026-05-24 20-10-53 79.0",
+        "car_bms_state_of_charge_bms ev6 2026-05-24 20-10-53 78.0",
+      ],
     )
 
   # Configuration
