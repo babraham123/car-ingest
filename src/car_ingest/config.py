@@ -15,9 +15,8 @@ class Config:
   # The phone's; recording start times are phone-local, and trips are named in it
   timezone: zoneinfo.ZoneInfo = zoneinfo.ZoneInfo("UTC")
   retention_days: int = 31
-  # The car label of .brc files and of batches not named <source>-<cursor>-<hash>
-  default_car: str = "car"
-  # Batch source (dongle id) -> car label; an unmapped source is its own car
+  # Source -> car label. A source is a batch's dongle or adapter id, or a recording's VIN
+  # (or car name, without a VIN). An unmapped source's files wait in place.
   car_sources: dict = dataclasses.field(default_factory=dict)
 
 

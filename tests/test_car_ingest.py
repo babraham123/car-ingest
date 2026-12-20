@@ -1,8 +1,8 @@
 # car_ingest on .brc files written to the format in docs/brc-format.md: header start time
 # is phone-local, sample time = start + offset, sensor names slugified, unit enums mapped
-# (unknown ones to unknown_<n>), the trip label is the file stem, the car label the
-# default car, and any unexpected structure fails the file. On WiCAN batches
-# (docs/wican-jsonl.md), plain or gzipped: marker and meta lines skipped,
+# (unknown ones to unknown_<n>), the trip label is the file stem, the car label the VIN's
+# (or else the car name's) car, and any unexpected structure fails the file. On WiCAN
+# batches (docs/wican-jsonl.md), plain or gzipped: marker and meta lines skipped,
 # journal/device/anchor rows imported at ts, unknown rows dropped, a live adapter's
 # metadata row skipped, the dashboard's params mapped onto the Car Scanner series, any
 # other param in its unit from whichever car's profile names it, trips split by gaps of
@@ -46,6 +46,8 @@ EV6 = "wican_AA_BB_CC_DD_EE_01"
 OTHER = "wican_AA_BB_CC_DD_EE_02"
 # A live ELM327 adapter, which the sync app polls during a drive
 VLINKER = "elm327_AA_BB_CC_DD_EE_03"
+# The VIN in every test recording's header, a car source like the first dongle
+VIN = "VIN0000"
 # A day after the start: inside retention, and the upload long settled
 DAY_LATER = START + 86400
 TRIP = ["def:7:[BMS] Battery Power:46", "sample:1.5:7:-12.25", "sample:120.25:7:4.5"]
@@ -68,7 +70,7 @@ def string(s):
       return bytes(out) + b
 
 
-def brc(*records):
+def brc(*records, vin=VIN, car_name="My car"):
   """A recording started 2026-05-24 20:10:53 local time. RECORD is def:ID:NAME:UNIT,
   sample:OFFSET:ID:VALUE or marker:HEX."""
   ticks = (
@@ -77,7 +79,7 @@ def brc(*records):
     * 10
   )
   out = string("CARSCANNERRECORD") + struct.pack("<i", 2)
-  out += b"".join(string(s) for s in ("VIN0000", "My car", "Kia e-GMP", "BT vLinker MC"))
+  out += b"".join(string(s) for s in (vin, car_name, "Kia e-GMP", "BT vLinker MC"))
   out += struct.pack("<q", ticks)
   for record in records:
     kind, *f = record.split(":")
@@ -134,8 +136,7 @@ class CarIngestTest(unittest.TestCase):
       metrics_file=self.tmp / "car_ingest.prom",
       timezone=zoneinfo.ZoneInfo(TZ),
       retention_days=RETENTION_DAYS,
-      default_car="ev6",
-      car_sources={EV6: "ev6"},
+      car_sources={EV6: "ev6", VIN: "ev6"},
     )
     self.posted = []
     self.post_fails = False
@@ -146,9 +147,9 @@ class CarIngestTest(unittest.TestCase):
     """Last modified at the start, so a run a day later sees it settled."""
     os.utime(path, (START, START))
 
-  def upload(self, file_name, *records):
+  def upload(self, file_name, *records, **header):
     self.car.mkdir(parents=True, exist_ok=True)
-    (self.car / file_name).write_bytes(brc(*records))
+    (self.car / file_name).write_bytes(brc(*records, **header))
     self.settle(self.car / file_name)
 
   def batch(self, file_name, lines, gz=True):
@@ -162,8 +163,7 @@ class CarIngestTest(unittest.TestCase):
     env = {
       "PATH": os.environ.get("PATH", ""),
       "CAR_INGEST_TIMEZONE": TZ,
-      "CAR_INGEST_DEFAULT_CAR": "ev6",
-      "CAR_INGEST_CAR_SOURCES": f"{EV6}=ev6",
+      "CAR_INGEST_CAR_SOURCES": f"{EV6}=ev6,{VIN}=ev6",
     }
     p = subprocess.run(
       [sys.executable, "-I", str(ZIPAPP), str(path)], env=env, capture_output=True, text=True
@@ -203,6 +203,11 @@ class CarIngestTest(unittest.TestCase):
     return [
       "\t".join(line.split("\t")[i] for i in (1, 2, 4)) for line in path.read_text().splitlines()
     ]
+
+  def posted_rows(self):
+    """Each posted line as "series car trip value"."""
+    pattern = r'^([a-z_0-9]+)\{[^}]*trip="([^"]*)",car="([^"]*)"\} ([0-9.-]+) [0-9]+$'
+    return [re.sub(pattern, r"\1 \3 \2 \4", line) for line in self.posted_lines()]
 
   def trips_and_values(self):
     return [
@@ -287,6 +292,9 @@ car_ingest_files_total{{result="too_old"}} 0
 # HELP car_ingest_last_success_timestamp_seconds Unix time of the last car_ingest run that completed.
 # TYPE car_ingest_last_success_timestamp_seconds gauge
 car_ingest_last_success_timestamp_seconds {DAY_LATER + 900}
+# HELP car_ingest_files_waiting Files left in place because their source isn't in the car sources.
+# TYPE car_ingest_files_waiting gauge
+car_ingest_files_waiting 0
 """,
     )
 
@@ -384,7 +392,7 @@ car_ingest_last_success_timestamp_seconds {DAY_LATER + 900}
     )
 
   def test_fails_malformed_batches(self):
-    path = self.tmp / "t.jsonl"
+    path = self.tmp / name(EV6, 1)
     for bad in (
       "not json",
       '{"param":"autopid.SOC"}',
@@ -402,7 +410,7 @@ car_ingest_last_success_timestamp_seconds {DAY_LATER + 900}
     self.assertEqual(self.posted, [])
 
   def test_maps_params_onto_car_scanner_series(self):
-    path = self.tmp / "t.jsonl"
+    path = self.tmp / name(EV6, 1)
     path.write_text(
       "".join(
         r + "\n"
@@ -446,27 +454,68 @@ car_ingest_last_success_timestamp_seconds {DAY_LATER + 900}
       ],
     )
 
-  def test_labels_each_dongle_as_its_own_car(self):
+  def test_labels_each_source_with_its_car(self):
+    self.cfg.car_sources[OTHER] = "kona"
     self.upload("trip.brc", *TRIP)
     # Interleaved in time: neither dongle's batches continue the other's trip
     self.batch(name(EV6, 1), [row(0, "SOC", 80)])
     self.batch(name(OTHER, 1), [row(120, "SOC", 50)])
     self.batch(name(EV6, 2), [row(240, "SOC", 79)])
     self.batch(name(OTHER, 2), [row(600, "SOC", 49)])
-    _, err = self.ingest(DAY_LATER)
-    self.assertIn(f"dongle {OTHER} isn't in the car sources", err)
-    pattern = r'^([a-z_0-9]+)\{[^}]*trip="([^"]*)",car="([^"]*)"\} ([0-9.-]+) [0-9]+$'
+    self.ingest(DAY_LATER)
     self.assertEqual(
-      [re.sub(pattern, r"\1 \3 \2 \4", line) for line in self.posted_lines()],
+      self.posted_rows(),
       [
         "car_bms_battery_power ev6 trip -12.25",
         "car_bms_battery_power ev6 trip 4.5",
         "car_bms_state_of_charge_bms ev6 2026-05-24 20-10-53 80.0",
         "car_bms_state_of_charge_bms ev6 2026-05-24 20-10-53 79.0",
-        f"car_bms_state_of_charge_bms {OTHER} 2026-05-24 20-12-53 50.0",
-        f"car_bms_state_of_charge_bms {OTHER} 2026-05-24 20-12-53 49.0",
+        "car_bms_state_of_charge_bms kona 2026-05-24 20-12-53 50.0",
+        "car_bms_state_of_charge_bms kona 2026-05-24 20-12-53 49.0",
       ],
     )
+
+  def test_names_a_recordings_source_by_its_vin_or_else_its_car_name(self):
+    self.cfg.car_sources["My_Kona"] = "kona"
+    self.upload("a.brc", *TRIP)
+    self.upload("b.brc", *TRIP, vin="", car_name="My Kona")
+    self.upload("c.brc", *TRIP, vin="", car_name="")
+    _, err = self.ingest(DAY_LATER)
+    self.assertEqual(
+      sorted({" ".join(row.split(" ")[1:3]) for row in self.posted_rows()}), ["ev6 a", "kona b"]
+    )
+    self.assertTrue((self.car / "failed" / "c.brc").is_file(), "a recording without a car imported")
+    self.assertIn("no VIN or car name", err)
+
+  def test_leaves_an_unmapped_sources_files_waiting_until_it_is_mapped(self):
+    self.upload("a.brc", *TRIP, vin="VIN1111")
+    self.batch(name(OTHER, 1), [row(0, "SOC", 50)])
+    self.batch(name(OTHER, 2), [row(60, "SOC", 49)])
+    _, err = self.ingest(DAY_LATER)
+    self.assertEqual(self.posted, [])
+    self.assertEqual(self.state(), [], "recorded a waiting file")
+    self.assertIn(f"2 files wait for {OTHER} in the car sources", err)
+    self.assertIn("1 files wait for VIN1111 in the car sources", err)
+    self.assertIn("car_ingest_files_waiting 3\n", self.cfg.metrics_file.read_text())
+    self.cfg.car_sources.update({OTHER: "kona", "VIN1111": "kona"})
+    self.ingest(DAY_LATER + 900)
+    self.assertEqual(
+      sorted(" ".join(row.split(" ")[:2]) for row in self.posted_rows()),
+      ["car_bms_battery_power kona"] * 2 + ["car_bms_state_of_charge_bms kona"] * 2,
+    )
+    self.assertIn("car_ingest_files_waiting 0\n", self.cfg.metrics_file.read_text())
+
+  def test_records_an_unmapped_file_past_retention_as_too_old(self):
+    # Mapping its source later couldn't import it
+    self.batch(name(OTHER, 1), [row(0, "SOC", 50)])
+    self.ingest(START + (RETENTION_DAYS + 1) * 86400)
+    self.assertEqual(self.state(), [f"too_old\t1\t{name(OTHER, 1)}"])
+
+  def test_fails_a_batch_whose_name_has_no_source(self):
+    self.batch("upload.jsonl.gz", [row(0, "SOC", 80)])
+    _, err = self.ingest(DAY_LATER)
+    self.assertTrue((self.car / "failed" / "upload.jsonl.gz").is_file())
+    self.assertIn("not named <source>-<cursor>-<hash>", err)
 
   def test_imports_a_batch_once(self):
     self.batch(name(EV6, 1), [row(0, "SOC", 80)])
@@ -504,9 +553,8 @@ car_ingest_last_success_timestamp_seconds {DAY_LATER + 900}
     self.batch(session_name(VLINKER, 10), [row(960, "SOC", 78)])
     _, err = self.ingest(DAY_LATER)
     self.assertEqual(err, "")
-    pattern = r'^([a-z_0-9]+)\{[^}]*trip="([^"]*)",car="([^"]*)"\} ([0-9.-]+) [0-9]+$'
     self.assertEqual(
-      [re.sub(pattern, r"\1 \3 \2 \4", line) for line in self.posted_lines()],
+      self.posted_rows(),
       [
         "car_bms_state_of_charge_bms ev6 2026-05-24 20-10-53 80.0",
         "car_adapter_voltage ev6 2026-05-24 20-10-53 12.6",
@@ -521,14 +569,13 @@ car_ingest_last_success_timestamp_seconds {DAY_LATER + 900}
     env = {
       "TZ": "Europe/Berlin",
       "CAR_INGEST_VM_URL": "https://vm.example",
-      "CAR_INGEST_DEFAULT_CAR": "kona",
       "CAR_INGEST_CAR_SOURCES": "a=ev6, b=kona",
       "CAR_INGEST_RETENTION_DAYS": "30",
     }
-    cfg, args = cli.parse_args(["--default-car", "ioniq", "--car-dir", "/uploads"], env)
+    cfg, args = cli.parse_args(["--car-sources", "c=ioniq", "--car-dir", "/uploads"], env)
     self.assertEqual(
-      (cfg.car_dir, cfg.default_car, cfg.retention_days, cfg.car_sources, cfg.timezone.key),
-      (Path("/uploads"), "ioniq", 30, {"a": "ev6", "b": "kona"}, "Europe/Berlin"),
+      (cfg.car_dir, cfg.retention_days, cfg.car_sources, cfg.timezone.key),
+      (Path("/uploads"), 30, {"c": "ioniq"}, "Europe/Berlin"),
     )
     self.assertEqual(args.vm_url, "https://vm.example")
 

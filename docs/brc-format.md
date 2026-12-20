@@ -23,11 +23,14 @@ It is .NET `BinaryWriter` output, little-endian; strings are 7-bit-varint length
 - Unit enums seen: 0 none, 3 distance (probably km; the sample only has zeros), 6 rpm, 10 V, 14 %,
   15 °C, 17 s, 18 min, 27 kOhm, 30 Hz, 46 kW, 54 h, 58 currency, 59 A, 60 kWh, 61 Wh, 62 Ah,
   63 hours. An unknown enum becomes `unit="unknown_<n>"` rather than failing the file.
-- The header's VIN is not published.
+- The header's VIN is the recording's source, mapped to a car by `--car-sources`; a recording
+  without a VIN uses its car name, with every character outside `[A-Za-z0-9._-]` made `_`. A
+  recording with neither fails. The VIN is logged while it waits to be mapped, but never becomes
+  a label.
 
 ## Series
 
-Each sample becomes `car_<sensor>{unit="…",trip="<file stem>",car="<default car>"}`, where
+Each sample becomes `car_<sensor>{unit="…",trip="<file stem>",car="<its source's car>"}`, where
 `<sensor>` is the sensor name slugified: `[BMS] Battery Power` → `car_bms_battery_power`. Car
 Scanner names recordings by their start in local time (`%Y-%m-%d %H-%M-%S`), so the stem is the
 trip label.

@@ -5,29 +5,33 @@ import shutil
 from collections import Counter
 
 from .brc import parse_brc
-from .util import log, series
+from .util import FormatError, log, series
 from .vm import import_lines
-from .wican import batch_car, batch_stem, file_order, is_batch, parse_jsonl, split_trips
+from .wican import batch_source, batch_stem, file_order, is_batch, parse_jsonl, split_trips
 
 RESULTS = ("ok", "failed", "too_old")
 
 
-def convert(path, data, trips, cfg):
-  """FILE's samples as (series, value, ms), its car, and how many rows it dropped. trips is
-  {car: (ms, trip)}, the last trip per car, updated in place for batches."""
+def read(path, data, cfg):
+  """FILE's samples as (name, unit, value, ms), its source (the dongle, adapter or car it
+  came from, the key of cfg.car_sources) and how many rows it dropped; raises FormatError."""
   if not is_batch(path):
-    samples = parse_brc(data, cfg.timezone)
-    return (
-      [(series(n, u, path.stem, cfg.default_car), v, ms) for n, u, v, ms in samples],
-      cfg.default_car,
-      0,
-    )
+    samples, source = parse_brc(data, cfg.timezone)
+    return samples, source, 0
   samples, dropped = parse_jsonl(data)
-  car, source = batch_car(batch_stem(path), cfg)
-  if source is not None and source not in cfg.car_sources:
-    log(f"{path.name}: dongle {source} isn't in the car sources; labelled car={source}", err=True)
-  labelled, trips[car] = split_trips(samples, trips.get(car), cfg.timezone)
-  return [(series(n, u, trip, car), v, ms) for n, u, v, ms, trip in labelled], car, dropped
+  source = batch_source(batch_stem(path))
+  if source is None:
+    raise FormatError("not named <source>-<cursor>-<hash>, so its car is unknown")
+  return samples, source, dropped
+
+
+def labelled(path, samples, car, trips, cfg):
+  """FILE's samples as (series, value, ms) for CAR. trips is {car: (ms, trip)}, the last
+  trip per car, updated in place for batches; a recording's trip is its file stem."""
+  if not is_batch(path):
+    return [(series(n, u, path.stem, car), v, ms) for n, u, v, ms in samples]
+  rows, trips[car] = split_trips(samples, trips.get(car), cfg.timezone)
+  return [(series(n, u, trip, car), v, ms) for n, u, v, ms, trip in rows]
 
 
 def ingest(cfg, post, now):
@@ -59,6 +63,7 @@ def ingest(cfg, post, now):
     tmp.write_text("".join(f"{name}\t{ms}\t{trip}\n" for name, (ms, trip) in sorted(trips.items())))
     tmp.replace(trips_file)
 
+  waiting = Counter()
   # Each car's batches in cursor order, so its trips continue across them
   for path in sorted(car_dir.iterdir(), key=file_order):
     # Files modified in the last minute may still be uploading.
@@ -73,7 +78,10 @@ def ingest(cfg, post, now):
     # Trips change only once the file is imported.
     pending = dict(trips)
     try:
-      samples, _, dropped = convert(path, data, pending, cfg)
+      samples, source, dropped = read(path, data, cfg)
+      car = cfg.car_sources.get(source)
+      # Labelled even while its car is unknown, so a file that can't convert fails now
+      lines = labelled(path, samples, car or source, pending, cfg)
     # Not just FormatError: out-of-range numbers raise OverflowError, ValueError or OSError
     # deep in the conversion, and a file left in place would stop every later run.
     except Exception as e:
@@ -84,14 +92,21 @@ def ingest(cfg, post, now):
     if dropped:
       log(f"{path.name}: dropped {dropped} rows with an unknown time")
     # VictoriaMetrics silently drops samples outside its retention.
-    if min(ms for _, _, ms in samples) < oldest_ms:
-      record(sha, "too_old", len(samples), path.name)
+    if min(ms for _, _, ms in lines) < oldest_ms:
+      record(sha, "too_old", len(lines), path.name)
       continue
-    post(import_lines(samples).encode())
+    if car is None:
+      # Left in place and unrecorded, so the first run after its source is mapped imports it
+      waiting[source] += 1
+      continue
+    post(import_lines(lines).encode())
     if pending != trips:
       trips = pending
       save_trips()
-    record(sha, "ok", len(samples), path.name)
+    record(sha, "ok", len(lines), path.name)
+
+  for source, n in sorted(waiting.items()):
+    log(f"{n} files wait for {source} in the car sources", err=True)
 
   counts = Counter(line.split("\t")[1] for line in state.read_text().splitlines())
   lines = [
@@ -103,6 +118,9 @@ def ingest(cfg, post, now):
     "# HELP car_ingest_last_success_timestamp_seconds Unix time of the last car_ingest run that completed.",
     "# TYPE car_ingest_last_success_timestamp_seconds gauge",
     f"car_ingest_last_success_timestamp_seconds {int(now)}",
+    "# HELP car_ingest_files_waiting Files left in place because their source isn't in the car sources.",
+    "# TYPE car_ingest_files_waiting gauge",
+    f"car_ingest_files_waiting {waiting.total()}",
   ]
   # node_exporter's textfile collector only reads *.prom, so the rename is atomic for it.
   metrics = cfg.metrics_file

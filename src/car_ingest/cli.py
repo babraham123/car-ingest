@@ -13,7 +13,7 @@ import zoneinfo
 from pathlib import Path
 
 from .config import Config, car_sources
-from .ingest import convert, ingest
+from .ingest import ingest, labelled, read
 from .util import FormatError
 from .vm import import_lines, poster
 
@@ -71,16 +71,10 @@ def parse_args(argv, env):
     "VictoriaMetrics' retention; older files are recorded as too_old",
   )
   opt(
-    "--default-car",
-    "CAR_INGEST_DEFAULT_CAR",
-    defaults.default_car,
-    "car label for .brc files and batches not named <source>-<cursor>-<hash>",
-  )
-  opt(
     "--car-sources",
     "CAR_INGEST_CAR_SOURCES",
     "",
-    "comma-separated SOURCE=CAR pairs naming each dongle or adapter's car",
+    "comma-separated SOURCE=CAR pairs: each dongle, adapter or recording VIN's car",
   )
   p.add_argument("file", nargs="?", type=Path, help="print FILE's import lines instead of running")
   args = p.parse_args(argv)
@@ -102,7 +96,6 @@ def parse_args(argv, env):
     Path(args.metrics_file),
     timezone,
     retention_days,
-    args.default_car,
     sources,
   )
   return cfg, args
@@ -112,12 +105,18 @@ def main(argv):
   cfg, args = parse_args(argv, os.environ)
   if args.file is not None:
     try:
-      samples, _, dropped = convert(args.file, args.file.read_bytes(), {}, cfg)
+      samples, source, dropped = read(args.file, args.file.read_bytes(), cfg)
     except FormatError as e:
       sys.exit(f"{args.file}: {e}")
     if dropped:
       print(f"{args.file}: dropped {dropped} rows with an unknown time", file=sys.stderr)
-    sys.stdout.write(import_lines(samples))
+    car = cfg.car_sources.get(source)
+    if car is None:
+      print(
+        f"{args.file}: {source} isn't in the car sources; labelled car={source}", file=sys.stderr
+      )
+      car = source
+    sys.stdout.write(import_lines(labelled(args.file, samples, car, {}, cfg)))
     return
   post = poster(args.vm_url, args.vm_user, os.environ.get("CAR_INGEST_VM_PASSWORD", ""))
   try:

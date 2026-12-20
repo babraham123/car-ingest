@@ -92,11 +92,11 @@ trip if it starts within 10 min. Each dongle's batches are imported in cursor or
 ## `car` label
 
 Every series carries a `car` label, so two cars never share a series or a trip. Rows carry no
-source, so it comes from the batch's file name: `--car-sources` maps `<source>` to a car name. An
-unmapped source is labelled with the source itself and logged, so a new dongle shows up as its own
-car. `.brc` files and batch names without the `<source>-<cursor>-<hash>` shape get
-`--default-car`. The id is the dongle's or adapter's, not the car's: moving one to another car
-means editing the map.
+source, so it comes from the batch's file name: `--car-sources` maps `<source>` to a car name. A
+batch from an unmapped source waits in place, unrecorded, and each run logs the source to add;
+the first run after it is mapped imports the batch. A batch name without the
+`<source>-<cursor>-<hash>` shape fails the file. The id is the dongle's or adapter's, not the
+car's: moving one to another car means editing the map.
 
 ## Known dongle-side caveats
 

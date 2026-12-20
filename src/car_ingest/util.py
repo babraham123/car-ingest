@@ -9,6 +9,11 @@ class FormatError(Exception):
   pass
 
 
+def sanitise(text):
+  """TEXT with every character outside [A-Za-z0-9._-] made _, as the sync app names sources."""
+  return re.sub(r"[^A-Za-z0-9._-]", "_", text)
+
+
 def slug(name):
   return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 

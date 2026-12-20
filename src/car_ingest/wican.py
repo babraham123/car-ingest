@@ -97,13 +97,10 @@ def parse_jsonl(data):
   return samples, dropped
 
 
-def batch_car(stem, cfg):
-  """The car a batch named STEM (without .jsonl[.gz]) belongs to, and its source id."""
+def batch_source(stem):
+  """The dongle or adapter a batch named STEM (without .jsonl[.gz]) came from, or None."""
   match = BATCH_NAME.fullmatch(stem)
-  if not match:
-    return cfg.default_car, None
-  source = match["source"]
-  return cfg.car_sources.get(source, source), source
+  return match["source"] if match else None
 
 
 def file_order(path):

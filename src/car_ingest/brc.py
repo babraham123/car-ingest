@@ -6,7 +6,7 @@ import datetime
 import math
 import struct
 
-from .util import FormatError, slug
+from .util import FormatError, sanitise, slug
 
 MAGIC = "CARSCANNERRECORD"
 DEF_MARKER = 0x00D56190
@@ -70,15 +70,18 @@ class Reader:
 
 
 def parse_brc(data, tz):
-  """Returns the recording's samples as (name, unit, value, ms) tuples; raises FormatError."""
+  """Returns the recording's samples as (name, unit, value, ms) tuples and its source: the
+  header's VIN, or its car name when the car reported no VIN. Raises FormatError."""
   r = Reader(data)
   if r.string() != MAGIC:
     raise FormatError("not a Car Scanner recording")
   version = r.take("<i")
   if version != 2:
     raise FormatError(f"unsupported version {version}")
-  for _ in ("vin", "car name", "car profile", "adapter"):
-    r.string()
+  vin, car_name, _profile, _adapter = (r.string() for _ in range(4))
+  source = sanitise(vin.strip() or car_name.strip())
+  if not source:
+    raise FormatError("no VIN or car name, so its car is unknown")
   # The top two bits of a .NET DateTime hold its Kind.
   ticks = r.take("<q") & 0x3FFFFFFFFFFFFFFF
   start = (
@@ -106,4 +109,4 @@ def parse_brc(data, tz):
       raise FormatError(f"unknown marker {marker:#010x} at byte {r.pos - 4}")
   if not samples:
     raise FormatError("no samples")
-  return samples
+  return samples, source

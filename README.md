@@ -14,7 +14,12 @@ a timer or cron. It is one zipapp on Python's standard library only.
 
 - Each file is imported once, keyed by its sha256 in the state file; a re-upload adds nothing.
 - Files modified in the last minute are left for the next run, since they may still be uploading.
-- A malformed file moves to `failed/` in the upload directory.
+- A malformed file moves to `failed/` in the upload directory, as does one whose car can't be
+  told: a batch named without its source, or a recording with neither a VIN nor a car name.
+- Each file's car comes from its source through `--car-sources`: a batch's dongle or adapter id
+  (from its file name), or a recording's VIN (its car name when the car reported no VIN). A file
+  whose source isn't mapped waits in place, unrecorded, and each run logs which sources to add;
+  the first run after its source is mapped imports it. There is no default car.
 - A file whose oldest sample is older than `--retention-days` stays in place and is recorded as
   `too_old`: VictoriaMetrics would silently drop its samples.
 - A failed import stops the run without recording the file, so the next run retries it.
@@ -29,7 +34,11 @@ After each run it writes Prometheus textfile metrics for node_exporter's textfil
 ```text
 car_ingest_files_total{result="ok|failed|too_old"}
 car_ingest_last_success_timestamp_seconds
+car_ingest_files_waiting
 ```
+
+A waiting file past `--retention-days` is recorded as `too_old`, so alert on
+`car_ingest_files_waiting > 0` well within the retention.
 
 ## Configuration
 
@@ -46,8 +55,7 @@ flag, so it never shows in a process list.
 | `--metrics-file` | `CAR_INGEST_METRICS_FILE` | `/metrics/`<br>`car_ingest.prom` | Textfile metrics |
 | `--timezone` | `CAR_INGEST_TIMEZONE`,<br>then `TZ` | `UTC` | The phone's zone: `.brc` start times are local, and trips are named in it |
 | `--retention-days` | `CAR_INGEST_RETENTION_DAYS` | `31` | VictoriaMetrics' `-retentionPeriod` in days |
-| `--default-car` | `CAR_INGEST_DEFAULT_CAR` | `car` | `car` label for `.brc` files and batches not named by the sync app |
-| `--car-sources` | `CAR_INGEST_CAR_SOURCES` | empty | `SOURCE=CAR,…`: each dongle or adapter id's car label |
+| `--car-sources` | `CAR_INGEST_CAR_SOURCES` | empty | `SOURCE=CAR,…`: each dongle or adapter id's, or recording VIN's, car label |
 
 ## Install
 
@@ -76,9 +84,11 @@ Pushing a `v*` tag runs the tests, builds the zipapp and publishes it as a relea
 # One run over the upload directory
 CAR_INGEST_VM_PASSWORD=… car_ingest --vm-url https://metrics.example.com \
   --car-dir ./uploads --state-dir ./state --metrics-file ./car_ingest.prom \
-  --timezone America/Los_Angeles --default-car ev6 --car-sources wican_AA_BB_CC_DD_EE_01=ev6
+  --timezone America/Los_Angeles \
+  --car-sources wican_AA_BB_CC_DD_EE_01=ev6,KNAC00000A0000000=ev6
 
-# Print one file's import lines, or why it fails, without importing
+# Print one file's import lines, or why it fails, without importing; an unmapped source is
+# named on stderr and used as the car label
 car_ingest --timezone America/Los_Angeles 'uploads/2026-05-24 20-10-53.brc'
 ```
 
@@ -90,7 +100,7 @@ podman run --rm \
   -v /path/to/uploads:/car -v /var/lib/car_ingest:/state \
   -v /var/lib/node_exporter/textfile_collector:/metrics \
   -e TZ=America/Los_Angeles -e CAR_INGEST_VM_URL=https://metrics.example.com \
-  -e CAR_INGEST_VM_PASSWORD=… -e CAR_INGEST_DEFAULT_CAR=ev6 \
+  -e CAR_INGEST_VM_PASSWORD=… -e CAR_INGEST_CAR_SOURCES=wican_AA_BB_CC_DD_EE_01=ev6 \
   car_ingest
 ```
 
