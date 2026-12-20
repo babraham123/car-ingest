@@ -1,14 +1,16 @@
-# car_ingest on .brc files written to the format in docs/brc-format.md: header start
-# time is phone-local, sample time = start + offset, sensor names slugified, unit enums
-# mapped (unknown ones to unknown_<n>), the trip label is the file stem, the car label the
+# car_ingest on .brc files written to the format in docs/brc-format.md: header start time
+# is phone-local, sample time = start + offset, sensor names slugified, unit enums mapped
+# (unknown ones to unknown_<n>), the trip label is the file stem, the car label the
 # default car, and any unexpected structure fails the file. On WiCAN batches
 # (docs/wican-jsonl.md), plain or gzipped: marker and meta lines skipped,
 # journal/device/anchor rows imported at ts, unknown rows dropped, a live adapter's
-# metadata row skipped, the dashboard's params mapped onto the Car Scanner series, trips
-# split by gaps of more than 10 min and continued across a car's batches, and the car
-# label from the dongle id in the file name through the car sources. Each file is imported once; malformed files move to failed/; files past
-# retention are too_old and never posted; a failed post records nothing, so the next run
-# retries. The command line runs from the zipapp build.py makes.
+# metadata row skipped, the dashboard's params mapped onto the Car Scanner series, any
+# other param in its unit from whichever car's profile names it, trips split by gaps of
+# more than 10 min and continued across a car's batches, and the car label from the dongle
+# id in the file name through the car sources. Each file is imported once; malformed files
+# move to failed/; files past retention are too_old and never posted; a failed post
+# records nothing, so the next run retries. The command line runs from the zipapp build.py
+# makes.
 # Usage:
 #   python3 -m unittest discover -s tests
 
@@ -408,6 +410,8 @@ car_ingest_last_success_timestamp_seconds {DAY_LATER + 900}
           row(0, "HV_W", -12250),
           row(0, "HV_T_3", 21),
           row(0, "TYRE_P_FL", 38),
+          row(0, "ENGINE_RPM", 2100),
+          row(0, "COOLANT_TMP", 90),
           row(0, "IGNITION", 1),
           row(0, "NEW_THING", 2),
         )
@@ -420,6 +424,8 @@ car_ingest_last_success_timestamp_seconds {DAY_LATER + 900}
         f'car_bms_battery_power{{unit="kW",trip="{trip}",car="ev6"}} -12.25 {ms}',
         f'car_bms_battery_pack_b03{{unit="°C",trip="{trip}",car="ev6"}} 21.0 {ms}',
         f'car_tyre_p_fl{{unit="psi",trip="{trip}",car="ev6"}} 38.0 {ms}',
+        f'car_engine_rpm{{unit="rpm",trip="{trip}",car="ev6"}} 2100.0 {ms}',
+        f'car_coolant_tmp{{unit="°C",trip="{trip}",car="ev6"}} 90.0 {ms}',
         f'car_ignition{{unit="unknown",trip="{trip}",car="ev6"}} 1.0 {ms}',
         f'car_new_thing{{unit="unknown",trip="{trip}",car="ev6"}} 2.0 {ms}',
       ],
@@ -503,7 +509,7 @@ car_ingest_last_success_timestamp_seconds {DAY_LATER + 900}
       [re.sub(pattern, r"\1 \3 \2 \4", line) for line in self.posted_lines()],
       [
         "car_bms_state_of_charge_bms ev6 2026-05-24 20-10-53 80.0",
-        "car_voltage ev6 2026-05-24 20-10-53 12.6",
+        "car_adapter_voltage ev6 2026-05-24 20-10-53 12.6",
         "car_bms_state_of_charge_bms ev6 2026-05-24 20-10-53 79.0",
         "car_bms_state_of_charge_bms ev6 2026-05-24 20-10-53 78.0",
       ],

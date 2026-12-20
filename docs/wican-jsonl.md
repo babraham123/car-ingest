@@ -51,7 +51,7 @@ stores nothing, so its batches come from live sessions rather than a logger expo
   Any other `ts_quality`, a non-integer `ts` with an imported quality, or a batch with no
   importable rows fails the file.
 - The params a Car Scanner dashboard charts map onto the Car Scanner series, so one dashboard
-  serves both sources. Units come from wican-fw `vehicle_profiles.json` (`Kia: EV6`):
+  serves both sources. Every EV profile that has these params names them alike:
 
   | WiCAN param (unit) | Series (unit label) |
   | --- | --- |
@@ -67,9 +67,15 @@ stores nothing, so its batches come from live sessions rather than a logger expo
   | `KWH_CHARGED` / `KWH_DISCHARGED` (kWh) | `car_bms_cumulative_energy_charged` / `…_discharged` (kWh) |
   | `LV_V` (V) | `car_bms_auxillary_battery_voltage` (V) |
 
-  Any other param is `car_<slug(name)>` with its profile unit, or `unknown` if the profile has
-  none. `car_bms_battery_inlet_temperature` and `car_obd_module_voltage` have no WiCAN source and
-  come only from `.brc` recordings.
+  Any other param is `car_<slug(name)>` in its unit, or `unknown` if no profile gives one, so a
+  car with another profile (or a petrol car on the generic one) imports without a change here.
+  The units are `src/car_ingest/profile_units.py`, every param of every wican-fw
+  `vehicle_profiles.json` profile: params are named alike across cars and no two profiles give
+  one param different units. Regenerate it after the profiles change with
+  `python3 -I tools/profile_units.py PATH/TO/vehicle_profiles.json`; it fails on a conflict.
+  `car_bms_battery_inlet_temperature` and `car_obd_module_voltage` have no WiCAN source and come
+  only from `.brc` recordings.
+- A live adapter's `elm327.voltage` is `car_adapter_voltage` (V).
 
 ## `trip` label
 
@@ -97,5 +103,5 @@ means editing the map.
 - **Sign:** `HV_A = ((S17*256)+B18)/10` is signed and `HV_W = HV_V × HV_A`, so both follow the
   BMS's sign convention for current. Compare them with Car Scanner's battery power (−12.25 kW in
   the reference recording) and negate in the mapping if the two disagree.
-- **Cumulative counters:** wican-fw's EV6 profile misreads `KWH_DISCHARGED` and `HV_AH_CHARGED`.
+- **Cumulative counters (EV6):** wican-fw's EV6 profile misreads `KWH_DISCHARGED` and `HV_AH_CHARGED`.
   The fix belongs on the dongle, so ingest has no special case.

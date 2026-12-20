@@ -7,10 +7,12 @@ import json
 import math
 import re
 
+from .profile_units import PROFILE_UNITS
 from .util import FormatError, slug
 
 # WiCAN params mapped onto the Car Scanner series and unit labels, so one dashboard serves
-# both: param -> (series, unit, divisor)
+# both: param -> (series, unit, divisor). The names are shared by every EV profile that has
+# them; any other param is car_<slug(name)> in its profile unit (profile_units.py).
 WICAN_SERIES = {
   "SOC": ("car_bms_state_of_charge_bms", "%", 1),
   "SOC_D": ("car_bms_state_of_charge_display", "%", 1),
@@ -29,41 +31,9 @@ WICAN_SERIES = {
 WICAN_SERIES.update(
   {f"HV_T_{n}": (f"car_bms_battery_pack_b{n:02d}", "°C", 1) for n in range(1, 17)}
 )
-# Every other param's unit, from wican-fw's vehicle_profiles.json, "Kia: EV6"; an empty
-# unit there is "unknown" here, like a param the profile lacks
-WICAN_UNITS = {
-  "SPEED": "km/h",
-  "TMP_A": "°C",
-  "T_CAB": "°C",
-  "REGEN_MAX": "kW",
-  "POWER_MAX": "kW",
-  "HV_H_1": "°C",
-  "HV_KWH_R": "Wh",
-  "SOH": "%",
-  "HV_C_D_MIN_NO": "none",
-  "HV_C_D_MAX_NO": "none",
-  "HV_AH_CHARGED": "Ah",
-  "HV_AH_DISCHARGED": "Ah",
-  "DM_R_RPM": "rpm",
-  "CAPACITOR": "V",
-  "RESISTANCE": "kOhm",
-  "HV_C_V_MAX_NO": "none",
-  "HV_C_V_MIN_NO": "none",
-  "OP_TIME": "hours",
-  "CHARGING_R_A": "A",
-  "LV_SOC": "%",
-  "TYRE_P_FL": "psi",
-  "TYRE_P_FR": "psi",
-  "TYRE_P_RL": "psi",
-  "TYRE_P_RR": "psi",
-  "TYRE_T_FL": "°C",
-  "TYRE_T_FR": "°C",
-  "TYRE_T_RL": "°C",
-  "TYRE_T_RR": "°C",
-  "ODOMETER_MI": "mi",
-  "ODOMETER": "km",
-  "STEER_ANGLE": "deg",
-}
+# Rows keyed by their full <source>.<name> param: the live adapter's own reading of the car's
+# 12 V supply, which no vehicle profile names
+ADAPTER_SERIES = {"elm327.voltage": ("car_adapter_voltage", "V", 1)}
 # ts_quality values whose ts is imported; "unknown" rows have no ts and are dropped
 IMPORTED_QUALITIES = ("journal", "device", "anchor")
 TRIP_GAP_MS = 10 * 60 * 1000
@@ -117,8 +87,8 @@ def parse_jsonl(data):
     if not math.isfinite(value):
       continue
     name = param.split(".", 1)[1]
-    series_name, unit, divisor = WICAN_SERIES.get(
-      name, ("car_" + slug(name), WICAN_UNITS.get(name) or "unknown", 1)
+    series_name, unit, divisor = ADAPTER_SERIES.get(param) or WICAN_SERIES.get(
+      name, ("car_" + slug(name), PROFILE_UNITS.get(name, "unknown"), 1)
     )
     samples.append((series_name, unit, float(value) / divisor, ts))
   if not samples:
